@@ -360,12 +360,10 @@ button {
 }
 
 .chip-thumb img {
+  display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  object-position: var(--thumb-x, 50%) var(--thumb-y, 18%);
-  transform: scale(var(--thumb-scale, 1.84));
-  transform-origin: var(--thumb-x, 50%) var(--thumb-y, 18%);
+  object-fit: contain;
 }
 
 .form-chip.is-locked .chip-thumb img {
@@ -560,8 +558,8 @@ button {
 }
 
 .aura-layer {
-  width: 112%;
-  height: 100%;
+  width: 123.2%;
+  height: 110%;
   will-change: transform, opacity;
   transform: translateX(-50%) scale(calc(1 + var(--charge) * 0.08 + var(--aura-pulse, 0))) translateZ(0);
   opacity: 0;
@@ -1281,3 +1279,29 @@ img:not([src]) {
 .level-right-arrow:active {
   transform: scale(0.95);
 }
+
+#plume { position: absolute; pointer-events: none; }
+
+/* Small pieces of gravel around the fighter’s feet. */
+.rock-field .rock { width: 8px; height: 6px; }
+.rock-field .rock:nth-child(2n) { width: 5px; height: 4px; }
+
+#introOverlay {
+  margin: auto; padding: 0; border: 0; background: transparent;
+  width: min(94vw, 510px, 94dvh); max-width: none; max-height: none;
+  overflow: visible; color: white;
+}
+#introOverlay::backdrop { background: rgba(4, 10, 26, .55); }
+.tutorial-art {
+  position: relative; container-type: inline-size; aspect-ratio: 906 / 830;
+  background: url("./public/assets/tutorial.webp") center / 100% 100%;
+  clip-path: polygon(5% 0,95% 0,100% 5%,100% 95%,95% 100%,5% 100%,0 95%,0 5%);
+}
+.tutorial-tap {
+  position: absolute; left: 29%; right: 4.7%; top: 33.5%; height: 9%;
+  display: flex; align-items: center; padding-left: 1%; background: #061328;
+  font: 750 4.4cqw/1.05 system-ui,sans-serif; color: #fff;
+}
+.tutorial-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#startGame { position: absolute; inset: 79.8% 13% 5%; cursor: pointer; background: transparent; border: 0; border-radius: 2em; }
+#startGame:focus-visible { outline: 2px solid white; outline-offset: -5px; }

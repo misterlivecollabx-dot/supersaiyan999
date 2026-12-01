@@ -22,17 +22,14 @@ const GAME_DATA = {
     1: {
       aura: "./public/assets/audio/level-1-aura.mp3",
       charge: "./public/assets/audio/level-1-charge.mp3",
-      transform: "./public/assets/audio/level-1-transform.mp3",
     },
     2: {
       aura: "./public/assets/audio/level-2-aura.mp3",
       charge: "./public/assets/audio/level-2-charge.mp3",
-      transform: "./public/assets/audio/level-2-transform.mp3",
     },
     3: {
       aura: "./public/assets/audio/level-3-aura.mp3",
       charge: "./public/assets/audio/level-3-charge.mp3",
-      transform: "./public/assets/audio/level-3-transform.mp3",
     },
   },
   forms: [
@@ -134,21 +131,11 @@ const GAME_DATA = {
 };
 
 const DEBUG_MODE = new URLSearchParams(window.location.search).has("debug");
-const MOBILE_VIDEO_OVERRIDES = {
-  "./public/assets/false_ssj.mp4": "./public/assets/false_ssj-mobile.mp4",
-  "./public/assets/kaioken.mp4": "./public/assets/kaioken-mobile.mp4",
-  "./public/assets/km_20260716_1440p_60f_20260716_135312.mp4": "./public/assets/km_20260716_1440p_60f_20260716_135312-mobile.mp4",
-  "./public/assets/level_1_1.mp4": "./public/assets/level_1_1-mobile.mp4",
-  "./public/assets/ssj123_lightning.mp4": "./public/assets/ssj123_lightning-mobile.mp4",
-  "./public/assets/super_saiyan_beast.mp4": "./public/assets/super_saiyan_beast-mobile.mp4",
-  "./public/assets/super_ultra.mp4": "./public/assets/super_ultra-mobile.mp4",
-  "./public/assets/transformation_transition.mp4": "./public/assets/transformation_transition-mobile.mp4",
-};
 
 for (const form of GAME_DATA.forms) {
+  form.portrait = `./public/assets/portraits/${form.key}.webp`;
   form.stand = `./public/assets/forms/${form.key}-stand.webp`;
   form.power = `./public/assets/forms/${form.key}-power.webp`;
-  form.aura = `./public/assets/forms/${form.key}-aura.webp`;
 }
 
 const elements = {
@@ -161,7 +148,6 @@ const elements = {
   levelPill: document.getElementById("levelPill"),
   formName: document.getElementById("formName"),
   statusLine: document.getElementById("statusLine"),
-  auraLayer: document.getElementById("auraLayer"),
   spriteLayer: document.getElementById("spriteLayer"),
   characterStack: document.getElementById("characterStack"),
   energyFill: document.getElementById("energyFill"),
@@ -184,9 +170,9 @@ const state = {
   highestUnlocked: 0,
   visibleLevel: 1,
   chargeAmount: 0,
+  chargeAfterTap: 0,
   displayedRatio: 0,
   lastTapAt: 0,
-  introDismissed: false,
   transforming: false,
   transformUntil: 0,
   toastTimeout: null,
@@ -218,8 +204,6 @@ const state = {
   landingTime: 0,
   jumpTimer: 0,
   jumpElapsed: 0,
-  impactVideo: null,
-  videoActive: false,
   offscreenCanvas: null,
   offscreenCtx: null,
   lightningVideo1: null,
@@ -230,7 +214,6 @@ const state = {
   superUltraVideo: null,
   falseSsjVideo: null,
   kaiokenVideo: null,
-  transitionVideo: null,
   activeLightningVideo: null,
   lightningActive: false,
   lightningTimer: 0,
@@ -273,12 +256,6 @@ function applyPerformanceMode() {
   elements.shell.classList.toggle("performance-lite", isLiteMode());
 }
 
-function resolveVideoSource(src) {
-  if (isLiteMode() && MOBILE_VIDEO_OVERRIDES[src]) {
-    return MOBILE_VIDEO_OVERRIDES[src];
-  }
-  return src;
-}
 
 function getForm(index = state.currentIndex) {
   return GAME_DATA.forms[index];
@@ -316,8 +293,21 @@ function isFinalForm() {
   return state.currentIndex >= GAME_DATA.forms.length - 1;
 }
 
+// Bridge the short gap between consecutive taps without holding the pose.
+const TAP_POSE_MS = 220;
+const ENERGY_HOLD_MS = 5000;
+const ENERGY_DRAIN_MS = 5000;
+
 function isCharging(now = performance.now()) {
-  return state.transforming || (now - state.lastTapAt <= 800 && state.lastTapAt > 0);
+  return state.lastTapAt > 0 && now - state.lastTapAt < TAP_POSE_MS;
+}
+
+function updateIdleEnergy(now) {
+  if (state.transforming || !state.chargeAmount) return;
+  const elapsed = now - state.lastTapAt - ENERGY_HOLD_MS;
+  if (elapsed <= 0) return;
+  if (riseArmed) resetRise();
+  state.chargeAmount = state.chargeAfterTap * Math.max(0, 1 - elapsed / ENERGY_DRAIN_MS);
 }
 
 function chargeRatio() {
@@ -354,8 +344,6 @@ function updateTheme() {
   const targetSpriteSrc = charging ? form.power : form.stand;
   state.lastAppliedSpriteSrc = targetSpriteSrc;
   elements.spriteLayer.src = targetSpriteSrc;
-  state.lastAppliedAuraSrc = form.aura;
-  elements.auraLayer.src = form.aura;
   syncAudio(true);
 }
 
@@ -420,11 +408,10 @@ function renderFormStrip() {
     elements.formStrip.innerHTML = visibleIndices.map((realIndex) => {
       const formData = GAME_DATA.forms[realIndex];
       const slotNumber = (realIndex % 5) + 1;
-      const thumbCrop = formData.thumbCrop ?? { x: 50, y: 20, scale: 2.56 };
       return `
-        <button class="form-chip" data-form-index="${realIndex}">
+        <button class="form-chip${realIndex > state.highestUnlocked ? ' is-locked' : ''}" data-form-index="${realIndex}">
           <div class="chip-thumb">
-            <img src="${formData.stand}" alt="" style="--thumb-x:${thumbCrop.x}%; --thumb-y:${thumbCrop.y}%; --thumb-scale:${thumbCrop.scale};" />
+            <img src="${formData.portrait}" alt="" />
             <div class="chip-lock" aria-hidden="true">🔒</div>
           </div>
           <div class="chip-number">${slotNumber}</div>
@@ -443,7 +430,6 @@ function renderFormStrip() {
     const unlocked = realIndex <= state.highestUnlocked;
     const active = realIndex === state.currentIndex;
     const slotNumber = (realIndex % 5) + 1;
-    const thumbCrop = formData.thumbCrop ?? { x: 50, y: 20, scale: 2.56 };
 
     chip.dataset.formIndex = realIndex;
     chip.setAttribute("aria-label", formData.name);
@@ -451,11 +437,8 @@ function renderFormStrip() {
     chip.classList.toggle("is-active", active);
 
     const img = chip.querySelector(".chip-thumb img");
-    if (img && img.getAttribute("src") !== formData.stand) {
-      img.src = formData.stand;
-      img.style.setProperty("--thumb-x", `${thumbCrop.x}%`);
-      img.style.setProperty("--thumb-y", `${thumbCrop.y}%`);
-      img.style.setProperty("--thumb-scale", `${thumbCrop.scale}`);
+    if (img && img.getAttribute("src") !== formData.portrait) {
+      img.src = formData.portrait;
     }
 
     const lock = chip.querySelector(".chip-lock");
@@ -494,6 +477,7 @@ function renderFormStrip() {
 }
 
 function setCurrentForm(index, { resetCharge = true } = {}) {
+  if (riseArmed) resetRise();
   state.currentIndex = Math.max(0, Math.min(index, state.highestUnlocked));
   state.visibleLevel = getForm().level;
   if (resetCharge) {
@@ -522,7 +506,7 @@ function setTextContent(el, text) {
 
 function updateStatus(now = performance.now()) {
   const form = getForm();
-  const active = isCharging(now) || state.chargeAmount > 0;
+  const active = isCharging(now);
 
   // Always keep formName as the actual Form Name (e.g. "Base", "Super Saiyan 1")
   setTextContent(elements.formName, form.name);
@@ -568,7 +552,6 @@ function getLevelAudio(level) {
     state.audioCache.set(level, {
       aura: Object.assign(new Audio(channels.aura), { loop: true, preload: "auto", volume: 0.12 }),
       charge: Object.assign(new Audio(channels.charge), { loop: true, preload: "auto", volume: 0 }),
-      transform: Object.assign(new Audio(channels.transform), { preload: "auto", volume: 0.75 }),
     });
   }
   return state.audioCache.get(level);
@@ -617,7 +600,8 @@ function syncAudio(force = false) {
   }
 
   if (charging && !state.transforming) {
-    startLoop(channels.charge, 0.12 + intensity * 0.22);
+    channels.charge.volume = 0.22 + intensity * 0.12;
+    if (channels.charge.paused) startLoop(channels.charge, channels.charge.volume);
     state.currentChargeLevel = level;
   } else if (state.currentChargeLevel !== null) {
     const existing = getLevelAudio(state.currentChargeLevel);
@@ -627,13 +611,54 @@ function syncAudio(force = false) {
   }
 }
 
-function playTransformSound() {
-  if (!state.audioReady) {
-    return;
+// All three original level recordings share the same final impact.
+const transformRise = new Audio("./public/assets/audio/transform-rise.wav");
+const transformBlast = new Audio("./public/assets/audio/transform-blast.wav");
+for (const clip of [transformRise, transformBlast]) {
+  clip.preload = "auto";
+  clip.volume = 0.75;
+}
+let riseArmed = false;
+function resetRise() {
+  riseArmed = false;
+  transformRise.pause();
+  transformRise.currentTime = 0;
+}
+function startRiseNearFull() {
+  if (riseArmed || isFinalForm()) return;
+  const remaining = currentTarget() - state.chargeAmount;
+  // Give faster tappers more lead, while staying within the final 12%.
+  const lead = Math.min(currentTarget() * 0.12, Math.max(3, state.recentTaps.filter(t => performance.now() - t < 1000).length * 2.86));
+  if (remaining > lead) return;
+  riseArmed = true;
+  transformRise.play().catch(() => {});
+}
+function playTransformSound(reveal) {
+  let started = false;
+  let revealed = false;
+  function onImpact() {
+    if (revealed) return;
+    revealed = true;
+    transformBlast.removeEventListener("playing", onImpact);
+    transformBlast.removeEventListener("error", onImpact);
+    reveal();
   }
-  const channels = getLevelAudio(getForm().level);
-  channels.transform.currentTime = 0;
-  channels.transform.play().catch(() => { });
+  function blast() {
+    if (started) return;
+    started = true;
+    transformRise.removeEventListener("ended", blast);
+    transformRise.removeEventListener("error", blast);
+    resetRise();
+    transformBlast.currentTime = 0;
+    transformBlast.addEventListener("playing", onImpact, {once:true});
+    transformBlast.addEventListener("error", onImpact, {once:true});
+    transformBlast.play().catch(onImpact);
+    queueTransformStep(onImpact, 1500);
+  }
+  if (transformRise.paused || transformRise.ended) return blast();
+  transformRise.addEventListener("ended", blast, {once:true});
+  transformRise.addEventListener("error", blast, {once:true});
+  queueTransformStep(blast, 3400);
 }
 
 function pulseTone({ frequency, duration, gain, type = "triangle", glideTo }) {
@@ -785,8 +810,7 @@ function resizeCanvas() {
   document.documentElement.style.setProperty("--character-width", `${characterWidth}px`);
   document.documentElement.style.setProperty("--character-height", `${characterHeight}px`);
 
-  const isMobileDevice = window.innerWidth <= 768 || ("ontouchstart" in window) || (navigator.maxTouchPoints > 0);
-  const maxDpr = isLiteMode() ? 1.0 : (isMobileDevice ? 1.0 : 2.0);
+  const maxDpr = 3;
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   elements.canvas.width = Math.floor(shellWidth * dpr);
   elements.canvas.height = Math.floor(vh * dpr);
@@ -965,6 +989,8 @@ function spawnAuraEmbers() {
     lift: 28,
   });
 
+  if (!charging) return;
+
   // Continuous Electric Lightning Arcs (Bijli Effect)
   if (charging || form.level >= 1) {
     const chance = charging ? 0.95 : 0.45;
@@ -1043,14 +1069,6 @@ function shakeScreen(amount = 10) {
   state.shake = 0;
 }
 
-function dismissIntro() {
-  if (state.introDismissed) {
-    return;
-  }
-  state.introDismissed = true;
-  elements.introOverlay.classList.add("is-hidden");
-}
-
 function showToast(message) {
   elements.unlockToast.textContent = message;
   elements.unlockToast.classList.remove("is-visible");
@@ -1068,9 +1086,6 @@ function showToast(message) {
 function clearTransformTimers() {
   state.transformTimerIds.forEach((timerId) => clearTimeout(timerId));
   state.transformTimerIds = [];
-  if (state.transitionVideo && !state.transitionVideo.paused) {
-    state.transitionVideo.pause();
-  }
 }
 
 function queueTransformStep(callback, delay) {
@@ -1089,53 +1104,50 @@ function tryTransform() {
 
   const unlocking = nextIndex > state.highestUnlocked;
   const nextForm = GAME_DATA.forms[nextIndex];
-  const levelJump = nextForm.level > getForm().level;
+  saveProgress(true, nextIndex);
   state.transforming = true;
   state.lastTapAt = performance.now();
-  elements.shell.classList.add("is-transforming");
-
   clearTransformTimers();
 
-  if (unlocking) {
-    state.highestUnlocked = nextIndex;
-  }
-  setCurrentForm(nextIndex);
-  flashScreen(0.3);
-  spawnTransformBurst();
-  playTransformSound();
-  playEnergyExplosionSound();
+  playTransformSound(() => {
+    elements.shell.classList.add("is-transforming");
+    if (unlocking) {
+      state.highestUnlocked = nextIndex;
+    }
+    setCurrentForm(nextIndex);
+    flashScreen(0.3);
+    spawnTransformBurst();
 
-  if (unlocking) {
-    state.visibleLevel = nextForm.level;
-    playUnlockTone();
-    showToast(`${nextForm.name} UNLOCKED`);
-  } else {
-    state.visibleLevel = nextForm.level;
-    showToast(`${nextForm.name}`);
-  }
-  renderFormStrip();
-
-  queueTransformStep(() => {
-    state.transforming = false;
-    state.chargeAmount = 0;
-    state.lastTapAt = performance.now();
-    elements.shell.classList.remove("is-transforming", "is-vanishing", "is-reappearing");
-    updateTheme();
-    updateStatus();
-    clearTransformTimers();
-  }, 400);
+    if (unlocking) {
+      state.visibleLevel = nextForm.level;
+      showToast(`${nextForm.name} UNLOCKED`);
+    } else {
+      state.visibleLevel = nextForm.level;
+      showToast(`${nextForm.name}`);
+    }
+    renderFormStrip();
+    queueTransformStep(() => {
+      state.transforming = false;
+      state.chargeAmount = 0;
+      state.lastTapAt = 0;
+      elements.shell.classList.remove("is-transforming", "is-vanishing", "is-reappearing");
+      updateTheme();
+      updateStatus();
+      clearTransformTimers();
+    }, 400);
+  });
 }
 
 function handleTap(clientX, clientY) {
-  dismissIntro();
   initializeAudio();
 
   if (state.transforming) {
+    state.lastTapAt = performance.now();
     return;
   }
 
   const now = performance.now();
-  const wasIdle = !state.transforming && (now - state.lastTapAt > 2500);
+  updateIdleEnergy(now);
 
   state.lastTapAt = now;
   state.recentTaps.push(state.lastTapAt);
@@ -1144,14 +1156,17 @@ function handleTap(clientX, clientY) {
     state.chargeAmount = Math.min(currentTarget(), state.chargeAmount);
   }
 
+  state.chargeAfterTap = state.chargeAmount;
   const targetPowerSrc = getForm().power;
   if (state.lastAppliedSpriteSrc !== targetPowerSrc) {
     state.lastAppliedSpriteSrc = targetPowerSrc;
     elements.spriteLayer.src = targetPowerSrc;
   }
+  startRiseNearFull();
   spawnTapBurst(clientX, clientY);
   playTapTone();
   tryTransform();
+  if (!state.transforming) saveProgress();
   updateStatus();
   syncAudio();
 }
@@ -1166,130 +1181,115 @@ function handleManualSwitch(index) {
   state.chargeAmount = 0;
   state.lastTapAt = 0;
   setCurrentForm(index);
+  saveProgress(true);
   updateStatus();
 }
 
-function drawKeyedVideoFrame(video, destRect, compositeMode = "screen") {
-  if (!video || video.paused || video.ended || (video.readyState ?? 0) < 2) {
-    return;
-  }
+// Power-pose silhouette samples in image coordinates: height, left edge, right edge.
+const auraContours = {"ssj-god":[[0.125,0.38,0.696],[0.212,0.435,0.565],[0.287,0.25,0.75],[0.369,0.217,0.761],[0.456,0.054,0.946],[0.544,0.239,0.75],[0.631,0.109,0.88],[0.725,0.065,0.935],[0.831,0.087,0.913],[0.925,0.054,0.946]],"kaioken":[[0.106,0.347,0.589],[0.194,0.316,0.663],[0.275,0.221,0.779],[0.356,0.211,0.8],[0.444,0.021,0.989],[0.531,0.189,0.821],[0.625,0.084,0.895],[0.719,0.053,0.937],[0.831,0.095,0.926],[0.919,0.032,0.968]],"ssj5":[[0.319,0.354,0.72],[0.381,0.232,0.744],[0.444,0.232,0.854],[0.5,0.207,0.878],[0.562,0.085,0.927],[0.625,0.28,0.707],[0.688,0.122,0.793],[0.756,0.134,0.866],[0.838,0.171,0.866],[0.9,0.098,0.915]],"ssj1":[[0.113,0.374,0.654],[0.194,0.43,0.598],[0.275,0.131,0.888],[0.35,0.14,0.879],[0.438,0.262,0.766],[0.525,0.29,0.72],[0.613,0.168,0.85],[0.713,0.121,0.897],[0.819,0.131,0.879],[0.906,0.112,0.897]],"elite":[[0.163,0.248,0.571],[0.244,0.219,0.667],[0.312,0.19,0.705],[0.381,0.162,0.705],[0.463,0.048,0.81],[0.544,0.257,0.905],[0.619,0.152,0.752],[0.713,0.095,0.762],[0.806,0.105,0.743],[0.887,0.086,0.762]],"ssj2":[[0.169,0.307,0.68],[0.25,0.4,0.587],[0.325,0.213,0.76],[0.4,0.187,0.773],[0.481,0.053,0.947],[0.562,0.253,0.707],[0.65,0.227,0.72],[0.744,0.187,0.773],[0.844,0.16,0.8],[0.925,0.147,0.813]],"beast":[[0.194,0.345,0.736],[0.275,0.31,0.747],[0.344,0.207,0.816],[0.412,0.149,0.874],[0.494,0.057,0.954],[0.575,0.31,0.943],[0.65,0.184,0.966],[0.744,0.092,0.92],[0.838,0.115,0.908],[0.919,0.092,0.92]],"false-ssj":[[0.1,0.352,0.593],[0.181,0.33,0.67],[0.256,0.022,0.978],[0.331,0.033,0.967],[0.419,0.165,0.835],[0.5,0.165,0.835],[0.581,0.066,0.923],[0.675,0.033,0.956],[0.781,0.132,0.857],[0.863,0.132,0.857]],"super-ultra-instinct":[[0.169,0.262,0.769],[0.25,0.369,0.662],[0.325,0.185,0.831],[0.4,0.092,0.908],[0.481,0.154,0.862],[0.562,0.262,0.754],[0.65,0.2,0.8],[0.744,0.154,0.862],[0.844,0.138,0.877],[0.925,0.092,0.908]],"ssj-blue-kaioken":[[0.106,0.343,0.637],[0.194,0.382,0.618],[0.275,0.275,0.725],[0.356,0.235,0.765],[0.444,0.059,0.941],[0.531,0.255,0.735],[0.625,0.157,0.824],[0.719,0.098,0.892],[0.831,0.098,0.892],[0.919,0.078,0.912]],"ultra-instinct":[[0.256,0.297,0.703],[0.331,0.422,0.578],[0.394,0.203,0.812],[0.463,0.172,0.844],[0.537,0.328,0.672],[0.606,0.266,0.734],[0.681,0.188,0.828],[0.762,0.125,0.906],[0.856,0.125,0.891],[0.931,0.094,0.938]],"ssj4":[[0.156,0.383,0.654],[0.231,0.355,0.664],[0.3,0.299,0.888],[0.369,0.262,0.822],[0.444,0.093,0.935],[0.519,0.262,0.794],[0.594,0.178,0.85],[0.681,0.14,0.888],[0.775,0.159,0.869],[0.85,0.15,0.879]],"ssj3":[[0.106,0.306,0.714],[0.194,0.235,0.765],[0.275,0.224,0.796],[0.356,0.122,0.878],[0.444,0.082,0.929],[0.531,0.133,0.888],[0.625,0.102,0.918],[0.719,0.082,0.918],[0.831,0.082,0.918],[0.919,0.061,0.949]],"ssj-blue":[[0.106,0.358,0.663],[0.194,0.389,0.589],[0.275,0.242,0.747],[0.356,0.063,0.937],[0.444,0.084,0.884],[0.531,0.242,0.737],[0.625,0.084,0.853],[0.719,0.053,0.905],[0.831,0.105,0.916],[0.919,0.011,0.958]],"base":[[0.168,0.348,0.536],[0.252,0.321,0.67],[0.329,0.268,0.723],[0.399,0.25,0.75],[0.483,0.089,0.911],[0.566,0.268,0.741],[0.65,0.152,0.857],[0.741,0.116,0.884],[0.846,0.116,0.884],[0.923,0.089,0.911]]};
 
-  const vWidth = video.videoWidth || 640;
-  const vHeight = video.videoHeight || 360;
-  if (vWidth <= 0 || vHeight <= 0) return;
-
-  const procW = 256;
-  const procH = 144;
-
-  if (!state.procCanvas) {
-    state.procCanvas = document.createElement("canvas");
-    state.procCanvas.width = procW;
-    state.procCanvas.height = procH;
-    state.procCtx = state.procCanvas.getContext("2d", { willReadFrequently: true });
-  }
-
-  state.procCtx.drawImage(video, 0, 0, procW, procH);
-
-  try {
-    const imgData = state.procCtx.getImageData(0, 0, procW, procH);
-    const data = imgData.data;
-    const len = data.length;
-
-    // Ultra-robust green screen keying (#00FF00 & all green hues) + dark background noise removal
-    for (let i = 0; i < len; i += 4) {
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-
-      const maxRGB = Math.max(r, g, b);
-      const isGreenDominant = (g === maxRGB && g > 30 && (g > r * 1.02 || g > b * 1.02));
-      const isPureGreen = (g > 35 && g > r * 0.95 && g > b * 0.95 && (g - r > 12 || g - b > 12));
-      const isBlackOrDark = (r < 25 && g < 25 && b < 25);
-
-      if (isGreenDominant || isPureGreen || isBlackOrDark) {
-        data[i + 3] = 0; // 100% Transparent
-      }
-    }
-
-    state.procCtx.putImageData(imgData, 0, 0);
-
-    ctx.save();
-    ctx.globalCompositeOperation = "source-over";
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(state.procCanvas, 0, 0, procW, procH, destRect.x, destRect.y, destRect.w, destRect.h);
-    ctx.restore();
-  } catch (e) {
-    // If keying fails, do NOT draw the raw unkeyed video to prevent green screen
-    return;
-  }
-}
-
-function renderVideoOverlays() {
-  const charging = isCharging();
-  const formKey = getForm().key;
-  const rect = elements.characterStack.getBoundingClientRect();
-  const canvasRect = elements.canvas.getBoundingClientRect();
-
-  if (rect.width <= 0 || rect.height <= 0) return;
-
-  const destRect = {
-    x: rect.left - canvasRect.left - rect.width * 0.25,
-    y: rect.top - canvasRect.top - rect.height * 0.25,
-    w: rect.width * 1.5,
-    h: rect.height * 1.5
-  };
-
-  let targetVideo = null;
-
-  if (charging || state.transforming) {
-    if (formKey === "kaioken" && state.kaiokenVideo) {
-      targetVideo = state.kaiokenVideo;
-    } else if ((formKey === "ssj1" || formKey === "ssj2" || formKey === "ssj3" || formKey === "ssj-blue" || formKey === "ssj-blue-kaioken") && state.ssj123LightningVideo) {
-      targetVideo = state.ssj123LightningVideo;
-    } else if (formKey === "beast" && state.beastLightningVideo) {
-      targetVideo = state.beastLightningVideo;
-    } else if ((formKey === "ultra-instinct" || formKey === "super-ultra-instinct") && state.superUltraVideo) {
-      targetVideo = state.superUltraVideo;
-    } else if (formKey === "false-ssj" && state.falseSsjVideo) {
-      targetVideo = state.falseSsjVideo;
-    } else if (state.ssj123LightningVideo) {
-      targetVideo = state.ssj123LightningVideo;
-    }
-  } else {
-    if ((formKey === "ssj2" || formKey === "ssj3") && state.ssj123LightningVideo) {
-      targetVideo = state.ssj123LightningVideo;
-    }
-  }
-
-  const allVideos = [
-    state.kaiokenVideo,
-    state.ssj123LightningVideo,
-    state.beastLightningVideo,
-    state.superUltraVideo,
-    state.falseSsjVideo,
-    state.baseLightningVideo
-  ];
-
-  allVideos.forEach((v) => {
-    if (v && v !== targetVideo) {
-      if (!v.paused) {
-        v.pause();
-      }
-    }
+const plumePalette = {"base": [[233, 175, 96], [250, 231, 137]], "kaioken": [[233, 68, 125], [237, 118, 165]], "false-ssj": [[213, 139, 66], [244, 194, 101]], "ssj1": [[226, 193, 55], [230, 227, 219]], "ssj2": [[155, 204, 67], [198, 250, 171]], "ssj3": [[162, 199, 37], [225, 232, 73]], "ssj-god": [[247, 171, 57], [251, 233, 64]], "ssj-blue": [[68, 200, 246], [201, 246, 255]], "ssj-blue-kaioken": [[230, 64, 122], [239, 252, 255]], "ssj4": [[216, 92, 59], [241, 168, 111]], "ultra-instinct": [[139, 155, 244], [237, 245, 255]], "super-ultra-instinct": [[121, 154, 179], [208, 237, 248]], "ssj5": [[113, 216, 250], [227, 247, 252]], "beast": [[159, 113, 250], [240, 229, 251]], "elite": [[251, 223, 114], [252, 251, 227]]};
+// Distances to the opaque power-pose pixels, packed in form order.
+const plumeWidth = 192, plumeHeight = 288;
+const plumeCanvas = document.getElementById("plume");
+const plumeContext = plumeCanvas.getContext("2d");
+const plumeFrame = plumeContext.createImageData(plumeWidth, plumeHeight);
+const plumeMasks = [];
+const plumeAtlas = new Image();
+plumeAtlas.onload = () => {
+  const tile = document.createElement("canvas");
+  tile.width = plumeWidth;
+  tile.height = plumeHeight;
+  const reader = tile.getContext("2d", {willReadFrequently:true});
+  GAME_DATA.forms.forEach((form, i) => {
+    reader.drawImage(plumeAtlas, i % 5 * plumeWidth, Math.floor(i / 5) * plumeHeight,
+      plumeWidth, plumeHeight, 0, 0, plumeWidth, plumeHeight);
+    const pixels = reader.getImageData(0, 0, plumeWidth, plumeHeight).data;
+    plumeMasks[i] = Uint8Array.from({length:plumeWidth * plumeHeight}, (_, p) => pixels[p * 4]);
   });
+};
+plumeAtlas.src = "./public/assets/aura-distance.png";
 
-  if (targetVideo) {
-    if (targetVideo.paused) {
-      targetVideo.play().catch(() => {});
-    }
-    drawKeyedVideoFrame(targetVideo, destRect, "screen");
+// A continuous moving field bends the energy streams as they rise.
+const plumeNoise = Float32Array.from({length:65536}, () => Math.random());
+function flowNoise(x,y) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  let u = x-ix, v = y-iy;
+  u *= u*(3-2*u);
+  v *= v*(3-2*v);
+  const row=(iy&255)*256, next=((iy+1)&255)*256, a=ix&255, b=(ix+1)&255;
+  return (1-v)*(plumeNoise[row+a]*(1-u)+plumeNoise[row+b]*u)
+       + v*(plumeNoise[next+a]*(1-u)+plumeNoise[next+b]*u);
+}
+let lastPlumeFrame = -Infinity;
+function drawBodyAura(now) {
+  const sprite=elements.spriteLayer, mask=plumeMasks[state.currentIndex];
+  const active=isCharging(now) && mask && sprite.complete && sprite.naturalWidth;
+  plumeCanvas.hidden=!active;
+  if (!active) return;
+  const form=getForm();
+  const [color,light]=plumePalette[form.key];
+  const box=sprite.getBoundingClientRect(), parent=elements.characterStack.getBoundingClientRect();
+  const scale=Math.min(box.width/sprite.naturalWidth,box.height/sprite.naturalHeight);
+  const w=sprite.naturalWidth*scale, h=sprite.naturalHeight*scale;
+  const x=box.left-parent.left+(box.width-w)/2, y=box.bottom-parent.top-h;
+  plumeCanvas.style.cssText=`left:${x-w*.46}px;top:${y-h*.385}px;width:${w*1.92}px;height:${h*1.44}px`;
+  // A small, sliding reflection over the limbs keeps the face and costume readable.
+  const mainView=elements.canvas.getBoundingClientRect();
+  const t=now*.001;
+  for(let i=0;i<4;i++) {
+    const sweep=(t*(.78+i*.048)+i*.27)%1;
+    const row=(1-sweep)*8, j=Math.floor(row);
+    const a=auraContours[form.key][j], b=auraContours[form.key][j+1];
+    const side=i%2+1, mix=row-j;
+    const cx=x+parent.left-mainView.left+w*(a[side]+(b[side]-a[side])*mix);
+    const cy=y+parent.top-mainView.top+h*(a[0]+(b[0]-a[0])*mix);
+    const radius=w*.09;
+    if(radius<=0) continue;
+    const sheen=ctx.createRadialGradient(cx,cy,0,cx,cy,radius);
+    sheen.addColorStop(0,`rgba(${light},${.22*Math.sin(sweep*Math.PI)})`);
+    sheen.addColorStop(1,`rgba(${color},0)`);
+    ctx.fillStyle=sheen;
+    ctx.fillRect(cx-radius,cy-radius,radius*2,radius*2);
   }
+  if(now-lastPlumeFrame<30) return;
+  lastPlumeFrame=now;
+  const pixels=plumeFrame.data;
+  const isInstinct=form.key.includes("instinct");
+  const strength=.91+.17*chargeRatio();
+  const clock=t*(isInstinct?1.38:1.65);
+  for(let py=0,p=0;py<plumeHeight;py++) {
+    const up=(277-py)/200;
+    const bottomFade=Math.max(0,Math.min(1,(283-py)/12));
+    for(let px=0;px<plumeWidth;px++,p+=4) {
+      const index=py*plumeWidth+px;
+      const coarse=flowNoise(px*.045,py*.018+clock*1.65);
+      const curl=flowNoise(px*.066+2.1*coarse,py*.023+clock*2.65);
+      const side=(px-96)/96;
+      const warp=(coarse-.5)*19+(curl-.5)*10+Math.sin(py*.033+clock*2)*3;
+      const sx=Math.max(0,Math.min(191,Math.round(px-warp-side*12)));
+      const lift=14+up*17+coarse*23;
+      const sy=Math.min(287,Math.max(0,Math.round(py+lift)));
+      const dist=Math.min(mask[index]*.25,mask[sy*plumeWidth+sx]*.25+4);
+      const fine=flowNoise(px*.18+curl*4,py*.044+clock*3.5);
+      const energy=1-dist/(strength*(7+coarse*19+curl*11));
+      const veil=Math.max(0,Math.min(1,energy));
+      const streak=Math.pow(Math.max(0,1-Math.abs(curl+fine*.3-.69)*3.6),2);
+      const hot=Math.min(1,streak*(.32+.68*veil)+Math.max(0,.7-mask[index]*.06)*.4);
+      const edge=Math.max(0,Math.min(1,Math.min(px,191-px,py)/8));
+      const alpha=bottomFade*edge*veil*(.38+.53*streak+.10*fine);
+      for(let c=0;c<3;c++) pixels[p+c]=color[c]+(light[c]-color[c])*hot;
+      pixels[p+3]=255*alpha;
+    }
+  }
+  plumeContext.putImageData(plumeFrame,0,0);
 }
 
 function renderParticles(deltaSeconds) {
   ctx.clearRect(0, 0, elements.canvas.width, elements.canvas.height);
 
-  renderVideoOverlays();
+  drawBodyAura(performance.now());
+  // Lightning uses the device-resolution arc paths drawn below.
 
   ctx.globalCompositeOperation = "screen";
 
@@ -1323,22 +1323,24 @@ function renderParticles(deltaSeconds) {
     ctx.save();
     ctx.globalCompositeOperation = "source-over";
     ctx.shadowColor = arc.color || "#ffffff";
-    ctx.shadowBlur = 14;
+    ctx.shadowBlur = 0;
     ctx.beginPath();
     ctx.strokeStyle = arc.color || "#ffffff";
     ctx.globalAlpha = Math.min(1, alpha * 1.6);
-    ctx.lineWidth = (arc.width || 2.5) * 1.6;
+    ctx.lineWidth = Math.min(3, arc.width || 2.5);
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     arc.points.forEach((point, pointIndex) => {
-      const driftX = (Math.random() - 0.5) * 12 * alpha;
-      const driftY = (Math.random() - 0.5) * 12 * alpha;
       if (pointIndex === 0) {
-        ctx.moveTo(point.x + driftX, point.y + driftY);
+        ctx.moveTo(point.x, point.y);
       } else {
-        ctx.lineTo(point.x + driftX, point.y + driftY);
+        ctx.lineTo(point.x, point.y);
       }
     });
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#ffffff";
     ctx.stroke();
     ctx.restore();
   }
@@ -1416,7 +1418,7 @@ function spawnInflowParticles(count) {
 }
 
 function updateVisualState(now) {
-  const activePower = isCharging(now) || state.chargeAmount > 0;
+  const activePower = isCharging(now);
   const form = getForm();
   const auraCharge = visualAuraCharge(now);
   elements.shell.classList.toggle("is-charging", activePower);
@@ -1429,19 +1431,6 @@ function updateVisualState(now) {
     elements.spriteLayer.src = targetSpriteSrc;
   }
 
-  if (elements.shell.classList.contains("is-vanishing")) {
-    elements.auraLayer.style.opacity = "0";
-    elements.auraLayer.style.visibility = "hidden";
-  } else {
-    elements.auraLayer.style.opacity = activePower ? "0.85" : "0";
-    elements.auraLayer.style.visibility = activePower ? "visible" : "hidden";
-  }
-
-  if (form.aura && state.lastAppliedAuraSrc !== form.aura) {
-    state.lastAppliedAuraSrc = form.aura;
-    elements.auraLayer.src = form.aura;
-  }
-
   elements.shell.style.setProperty("--charge", `${auraCharge.toFixed(3)}`);
   elements.shell.style.setProperty("--intensity", `${tapIntensity().toFixed(3)}`);
 }
@@ -1450,15 +1439,7 @@ function animate(now) {
   const deltaSeconds = Math.min(0.04, (now - state.lastFrame) / 1000);
   state.lastFrame = now;
 
-  const isIdle = !state.transforming && (now - state.lastTapAt > 800);
-
-  if (isIdle && state.chargeAmount > 0) {
-    state.chargeAmount = Math.max(0, state.chargeAmount - currentTarget() * deltaSeconds * 5.0);
-  }
-
-  if (isIdle && isFinalForm()) {
-    state.chargeAmount = Math.max(0, state.chargeAmount - currentTarget() * deltaSeconds * 5.0);
-  }
+  updateIdleEnergy(now);
 
   const charging = isCharging(now);
   const ratio = chargeRatio();
@@ -1511,213 +1492,15 @@ function animate(now) {
         });
       }
 
-      // Play reversed rock video once
-      state.videoActive = true;
-      if (state.impactVideo) {
-        playLazyVideo(state.impactVideo);
-      }
 
-      // Play lightning video once (sequential sequence: video1 then video2)
-      state.lightningActive = true;
-      state.activeLightningVideo = state.lightningVideo1;
-      state.lightningTimer = 8.0; // total budget for both videos
-      if (state.lightningVideo1) {
-        playLazyVideo(state.lightningVideo1);
-      }
-      if (state.lightningVideo2) {
-        state.lightningVideo2.currentTime = 0;
-        state.lightningVideo2.pause();
-      }
     } else {
       const progress = state.jumpElapsed / state.jumpTimer;
       jumpOffset = -95 * Math.sin(progress * Math.PI);
     }
   }
 
-  if (state.impactVideo) {
-    if (!charging) {
-      state.videoActive = false;
-      if (!state.impactVideo.paused) {
-        state.impactVideo.pause();
-      }
-    } else if (state.videoActive) {
-      if (state.impactVideo.paused) {
-        playLazyVideo(state.impactVideo);
-      }
-      if (state.impactVideo.ended || state.impactVideo.currentTime >= 5.0) {
-        state.videoActive = false;
-        if (!state.impactVideo.paused) {
-          state.impactVideo.pause();
-        }
-      }
-    }
-  }
-
   // Handle crater active state
   state.craterActive = charging;
-
-  if (!charging) {
-    state.lightningActive = false;
-    state.lightningTimer = 0;
-    state.activeLightningVideo = null;
-    if (state.lightningVideo1 && !state.lightningVideo1.paused) state.lightningVideo1.pause();
-    if (state.lightningVideo2 && !state.lightningVideo2.paused) state.lightningVideo2.pause();
-    if (state.baseLightningVideo && !state.baseLightningVideo.paused) state.baseLightningVideo.pause();
-    if (state.beastLightningVideo && !state.beastLightningVideo.paused) state.beastLightningVideo.pause();
-    if (state.ssj123LightningVideo && !state.ssj123LightningVideo.paused) state.ssj123LightningVideo.pause();
-    if (state.superUltraVideo && !state.superUltraVideo.paused) state.superUltraVideo.pause();
-    if (state.falseSsjVideo && !state.falseSsjVideo.paused) state.falseSsjVideo.pause();
-    if (state.kaiokenVideo && !state.kaiokenVideo.paused) state.kaiokenVideo.pause();
-  } else {
-    const currentKey = getForm().key;
-    if (currentKey === "base" || currentKey === "ssj-blue") {
-      // Stop other custom videos if active
-      if (state.beastLightningVideo && !state.beastLightningVideo.paused) state.beastLightningVideo.pause();
-      if (state.ssj123LightningVideo && !state.ssj123LightningVideo.paused) state.ssj123LightningVideo.pause();
-      if (state.superUltraVideo && !state.superUltraVideo.paused) state.superUltraVideo.pause();
-      if (state.falseSsjVideo && !state.falseSsjVideo.paused) state.falseSsjVideo.pause();
-      if (state.kaiokenVideo && !state.kaiokenVideo.paused) state.kaiokenVideo.pause();
-
-      state.lightningActive = true;
-      if (state.activeLightningVideo !== state.baseLightningVideo) {
-        state.activeLightningVideo = state.baseLightningVideo;
-        playLazyVideo(state.baseLightningVideo);
-      } else if (state.baseLightningVideo && state.baseLightningVideo.paused) {
-        playLazyVideo(state.baseLightningVideo);
-      }
-    } else if (currentKey === "beast") {
-      if (state.baseLightningVideo && !state.baseLightningVideo.paused) state.baseLightningVideo.pause();
-      if (state.ssj123LightningVideo && !state.ssj123LightningVideo.paused) state.ssj123LightningVideo.pause();
-      if (state.superUltraVideo && !state.superUltraVideo.paused) state.superUltraVideo.pause();
-      if (state.falseSsjVideo && !state.falseSsjVideo.paused) state.falseSsjVideo.pause();
-      if (state.kaiokenVideo && !state.kaiokenVideo.paused) state.kaiokenVideo.pause();
-
-      state.lightningActive = true;
-      if (state.activeLightningVideo !== state.beastLightningVideo) {
-        state.activeLightningVideo = state.beastLightningVideo;
-        playLazyVideo(state.beastLightningVideo);
-      } else if (state.beastLightningVideo && state.beastLightningVideo.paused) {
-        playLazyVideo(state.beastLightningVideo);
-      }
-    } else if (currentKey === "ssj1" || currentKey === "ssj2" || currentKey === "ssj3") {
-      if (state.baseLightningVideo && !state.baseLightningVideo.paused) state.baseLightningVideo.pause();
-      if (state.beastLightningVideo && !state.beastLightningVideo.paused) state.beastLightningVideo.pause();
-      if (state.superUltraVideo && !state.superUltraVideo.paused) state.superUltraVideo.pause();
-      if (state.falseSsjVideo && !state.falseSsjVideo.paused) state.falseSsjVideo.pause();
-      if (state.kaiokenVideo && !state.kaiokenVideo.paused) state.kaiokenVideo.pause();
-
-      state.lightningActive = true;
-      if (state.activeLightningVideo !== state.ssj123LightningVideo) {
-        state.activeLightningVideo = state.ssj123LightningVideo;
-        playLazyVideo(state.ssj123LightningVideo);
-      } else if (state.ssj123LightningVideo && state.ssj123LightningVideo.paused) {
-        playLazyVideo(state.ssj123LightningVideo);
-      }
-    } else if (currentKey === "ultra-instinct" || currentKey === "super-ultra-instinct" || currentKey === "ssj5") {
-      if (state.baseLightningVideo && !state.baseLightningVideo.paused) state.baseLightningVideo.pause();
-      if (state.beastLightningVideo && !state.beastLightningVideo.paused) state.beastLightningVideo.pause();
-      if (state.ssj123LightningVideo && !state.ssj123LightningVideo.paused) state.ssj123LightningVideo.pause();
-      if (state.falseSsjVideo && !state.falseSsjVideo.paused) state.falseSsjVideo.pause();
-      if (state.kaiokenVideo && !state.kaiokenVideo.paused) state.kaiokenVideo.pause();
-
-      state.lightningActive = true;
-      if (state.activeLightningVideo !== state.superUltraVideo) {
-        state.activeLightningVideo = state.superUltraVideo;
-        playLazyVideo(state.superUltraVideo);
-      } else if (state.superUltraVideo && state.superUltraVideo.paused) {
-        playLazyVideo(state.superUltraVideo);
-      }
-    } else if (currentKey === "false-ssj") {
-      if (state.baseLightningVideo && !state.baseLightningVideo.paused) state.baseLightningVideo.pause();
-      if (state.beastLightningVideo && !state.beastLightningVideo.paused) state.beastLightningVideo.pause();
-      if (state.ssj123LightningVideo && !state.ssj123LightningVideo.paused) state.ssj123LightningVideo.pause();
-      if (state.superUltraVideo && !state.superUltraVideo.paused) state.superUltraVideo.pause();
-      if (state.kaiokenVideo && !state.kaiokenVideo.paused) state.kaiokenVideo.pause();
-
-      state.lightningActive = true;
-      if (state.activeLightningVideo !== state.falseSsjVideo) {
-        state.activeLightningVideo = state.falseSsjVideo;
-        playLazyVideo(state.falseSsjVideo);
-      } else if (state.falseSsjVideo && state.falseSsjVideo.paused) {
-        playLazyVideo(state.falseSsjVideo);
-      }
-    } else if (currentKey === "kaioken" || currentKey === "ssj-blue-kaioken" || currentKey === "ssj-god" || currentKey === "elite" || currentKey === "ssj4") {
-      if (state.baseLightningVideo && !state.baseLightningVideo.paused) state.baseLightningVideo.pause();
-      if (state.beastLightningVideo && !state.beastLightningVideo.paused) state.beastLightningVideo.pause();
-      if (state.ssj123LightningVideo && !state.ssj123LightningVideo.paused) state.ssj123LightningVideo.pause();
-      if (state.superUltraVideo && !state.superUltraVideo.paused) state.superUltraVideo.pause();
-      if (state.falseSsjVideo && !state.falseSsjVideo.paused) state.falseSsjVideo.pause();
-
-      state.lightningActive = true;
-      if (state.activeLightningVideo !== state.kaiokenVideo) {
-        state.activeLightningVideo = state.kaiokenVideo;
-        playLazyVideo(state.kaiokenVideo);
-      } else if (state.kaiokenVideo && state.kaiokenVideo.paused) {
-        playLazyVideo(state.kaiokenVideo);
-      }
-    } else {
-      if (state.baseLightningVideo && !state.baseLightningVideo.paused) {
-        state.baseLightningVideo.pause();
-        if (state.activeLightningVideo === state.baseLightningVideo) {
-          state.activeLightningVideo = null;
-          state.lightningActive = false;
-        }
-      }
-      if (state.beastLightningVideo && !state.beastLightningVideo.paused) {
-        state.beastLightningVideo.pause();
-        if (state.activeLightningVideo === state.beastLightningVideo) {
-          state.activeLightningVideo = null;
-          state.lightningActive = false;
-        }
-      }
-      if (state.ssj123LightningVideo && !state.ssj123LightningVideo.paused) {
-        state.ssj123LightningVideo.pause();
-        if (state.activeLightningVideo === state.ssj123LightningVideo) {
-          state.activeLightningVideo = null;
-          state.lightningActive = false;
-        }
-      }
-      if (state.superUltraVideo && !state.superUltraVideo.paused) {
-        state.superUltraVideo.pause();
-        if (state.activeLightningVideo === state.superUltraVideo) {
-          state.activeLightningVideo = null;
-          state.lightningActive = false;
-        }
-      }
-      if (state.falseSsjVideo && !state.falseSsjVideo.paused) {
-        state.falseSsjVideo.pause();
-        if (state.activeLightningVideo === state.falseSsjVideo) {
-          state.activeLightningVideo = null;
-          state.lightningActive = false;
-        }
-      }
-      if (state.kaiokenVideo && !state.kaiokenVideo.paused) {
-        state.kaiokenVideo.pause();
-        if (state.activeLightningVideo === state.kaiokenVideo) {
-          state.activeLightningVideo = null;
-          state.lightningActive = false;
-        }
-      }
-      if (state.lightningActive && state.lightningVideo1 && state.lightningVideo2) {
-        state.lightningTimer -= deltaSeconds;
-
-        if (state.activeLightningVideo === state.lightningVideo1) {
-          if (state.lightningVideo1.ended || state.lightningVideo1.currentTime >= state.lightningVideo1.duration - 0.1) {
-            state.activeLightningVideo = state.lightningVideo2;
-            playLazyVideo(state.lightningVideo2);
-          }
-        }
-
-        const currentEnded = state.activeLightningVideo ? state.activeLightningVideo.ended : true;
-        if (state.lightningTimer <= 0 || (state.activeLightningVideo === state.lightningVideo2 && currentEnded)) {
-          state.lightningActive = false;
-          state.activeLightningVideo = null;
-          if (!state.lightningVideo1.paused) state.lightningVideo1.pause();
-          if (!state.lightningVideo2.paused) state.lightningVideo2.pause();
-        }
-      }
-    }
-  }
 
   // Track when charging started (for Level 2 progressive ground crack)
   if (charging && !state.wasCharging) {
@@ -1760,6 +1543,8 @@ function animate(now) {
   }
 
   const emberChance = isLiteMode() ? (charging ? 0.2 : 0.06) : (charging ? 0.54 : 0.18);
+  if (!charging) state.arcs.length = 0;
+  if (charging && state.arcs.length === 0) spawnArc({ segments: 9, jitter: 28 });
   if (Math.random() < emberChance) {
     spawnAuraEmbers();
   }
@@ -1808,13 +1593,10 @@ function animate(now) {
   elements.spriteLayer.style.setProperty("--sprite-shake-x", `${state.spriteShakeX}px`);
   elements.spriteLayer.style.setProperty("--sprite-shake-y", `${state.spriteShakeY}px`);
 
-  // Aura pulse
-  const auraPulse = charging ? Math.sin(now / 80) * 0.04 * ratio : 0;
-  elements.auraLayer.style.setProperty("--aura-pulse", `${auraPulse}`);
 
   // Animate rocks (physical launch on ground smash, then vanish)
   if (state.rocks && state.rocks.length > 0) {
-    state.rocks.forEach((rock) => {
+    state.rocks.forEach((rock, index) => {
       if (rock.active) {
         // Move with velocity & gravity
         rock.currentY += rock.velocity * deltaSeconds;
@@ -1827,7 +1609,11 @@ function animate(now) {
           rock.active = false;
         }
       } else {
-        rock.opacity = 0;
+        const hover = -14 - index * 3 + 5 * Math.sin(now * .004 + index);
+        const follow = Math.min(1, deltaSeconds * 12);
+        rock.currentY += ((charging ? hover : rock.baseY) - rock.currentY) * follow;
+        rock.currentRot += ((charging ? rock.baseRot + hover : rock.baseRot) - rock.currentRot) * follow;
+        rock.opacity += ((charging ? .76 : 0) - rock.opacity) * follow;
       }
 
       rock.element.style.setProperty("--rock-y", `${rock.currentY}px`);
@@ -1837,7 +1623,8 @@ function animate(now) {
   }
 
   const targetRatio = state.transforming ? 1 : ratio;
-  state.displayedRatio += (targetRatio - state.displayedRatio) * Math.min(1, deltaSeconds * 10);
+  state.displayedRatio = targetRatio < state.displayedRatio ? targetRatio
+    : state.displayedRatio + (targetRatio - state.displayedRatio) * Math.min(1, deltaSeconds * 18);
   const percent = `${(state.displayedRatio * 100).toFixed(2)}%`;
   elements.energyFill.style.width = percent;
   elements.energyGlow.style.width = percent;
@@ -2012,7 +1799,6 @@ function bindEvents() {
   elements.arena.addEventListener("pointerdown", handlePointerOrTouch);
   elements.arena.addEventListener("touchstart", handlePointerOrTouch, { passive: true });
   elements.tapCallout.addEventListener("pointerdown", handlePointerOrTouch);
-  elements.introOverlay.addEventListener("pointerdown", handlePointerOrTouch);
 
   elements.arena.addEventListener("keydown", (event) => {
     if (event.repeat) {
@@ -2042,6 +1828,7 @@ function bindEvents() {
   if (leftArrow) {
     leftArrow.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (state.transforming) return;
       if (state.currentIndex === 5) {
         setCurrentForm(4); // Switch back to SSJ2 (last character of Level 1)
       } else if (state.currentIndex === 10) {
@@ -2054,6 +1841,7 @@ function bindEvents() {
   if (rightArrow) {
     rightArrow.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (state.transforming) return;
       if (state.currentIndex === 4) {
         if (state.highestUnlocked >= 5) {
           setCurrentForm(5); // Switch to Level 2
@@ -2091,73 +1879,6 @@ function initRocks() {
   });
 }
 
-function playLazyVideo(video) {
-  if (!video) return;
-  if (isLiteMode() && video !== state.transitionVideo) {
-    return;
-  }
-  if (video.preload === "none") {
-    video.preload = "auto";
-    video.load();
-  }
-  video.currentTime = 0;
-  video.play().catch(() => {});
-}
-
-function initVideo() {
-  const createVideo = (src, loop = true) => {
-    const v = document.createElement("video");
-    v.src = resolveVideoSource(src);
-    v.muted = true;
-    v.playsInline = true;
-    v.setAttribute("playsinline", "");
-    v.setAttribute("webkit-playsinline", "");
-    v.autoplay = false;
-    v.loop = loop;
-    v.preload = "auto";
-    v.style.display = "none";
-    v.style.visibility = "hidden";
-    v.style.pointerEvents = "none";
-    return v;
-  };
-
-  state.transitionVideo = createVideo("./public/assets/transformation_transition.mp4", false);
-  state.impactVideo = createVideo("./public/assets/istockphoto-1144855437-640_adpp_is.mp4", false);
-  state.lightningVideo1 = createVideo("./public/assets/istockphoto-1610125395-640_adpp_is.mp4", false);
-  state.lightningVideo2 = createVideo("./public/assets/km_20260716_1440p_60f_20260716_135312.mp4", false);
-  state.baseLightningVideo = createVideo("./public/assets/level_1_1.mp4", true);
-  state.beastLightningVideo = createVideo("./public/assets/super_saiyan_beast.mp4", true);
-  state.ssj123LightningVideo = createVideo("./public/assets/ssj123_lightning.mp4", true);
-  state.superUltraVideo = createVideo("./public/assets/super_ultra.mp4", true);
-  state.falseSsjVideo = createVideo("./public/assets/false_ssj.mp4", true);
-  state.kaiokenVideo = createVideo("./public/assets/kaioken.mp4", true);
-
-  const hiddenVideoContainer = document.createElement("div");
-  hiddenVideoContainer.id = "hiddenVideoContainer";
-  hiddenVideoContainer.style.position = "fixed";
-  hiddenVideoContainer.style.top = "-9999px";
-  hiddenVideoContainer.style.left = "-9999px";
-  hiddenVideoContainer.style.width = "1px";
-  hiddenVideoContainer.style.height = "1px";
-  hiddenVideoContainer.style.opacity = "0";
-  hiddenVideoContainer.style.pointerEvents = "none";
-  hiddenVideoContainer.style.zIndex = "-9999";
-  hiddenVideoContainer.style.display = "none";
-  hiddenVideoContainer.style.overflow = "hidden";
-  document.body.appendChild(hiddenVideoContainer);
-
-  hiddenVideoContainer.appendChild(state.transitionVideo);
-  hiddenVideoContainer.appendChild(state.impactVideo);
-  hiddenVideoContainer.appendChild(state.lightningVideo1);
-  hiddenVideoContainer.appendChild(state.lightningVideo2);
-  hiddenVideoContainer.appendChild(state.baseLightningVideo);
-  hiddenVideoContainer.appendChild(state.beastLightningVideo);
-  hiddenVideoContainer.appendChild(state.ssj123LightningVideo);
-  hiddenVideoContainer.appendChild(state.superUltraVideo);
-  hiddenVideoContainer.appendChild(state.falseSsjVideo);
-  hiddenVideoContainer.appendChild(state.kaiokenVideo);
-}
-
 function preloadAllAssets() {
   state.imageCache = {};
   const initialUrls = [
@@ -2172,7 +1893,6 @@ function preloadAllAssets() {
   GAME_DATA.forms.forEach((form) => {
     if (form.stand) initialUrls.push(form.stand);
     if (form.power) initialUrls.push(form.power);
-    if (form.aura) initialUrls.push(form.aura);
   });
 
   initialUrls.forEach((url) => {
@@ -2187,7 +1907,22 @@ function preloadAllAssets() {
   });
 }
 
-function bootstrap() {
+async function bootstrap() {
+  cloudGame?.firstFrameReady();
+  try {
+    await restoreProgress();
+  } catch {
+    const retry = document.createElement("button");
+    retry.textContent = "Couldn’t load saved progress. Tap to retry.";
+    retry.style.cssText = "position:fixed;inset:40% 12% auto;z-index:99;padding:16px";
+    document.body.append(retry);
+    retry.onclick = () => location.reload();
+    return;
+  }
+  window.addEventListener("pagehide", flushCloud);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) void flushCloud();
+  });
   applyPerformanceMode();
   preloadAllAssets();
   resizeCanvas();
@@ -2196,13 +1931,17 @@ function bootstrap() {
   updateStatus();
   bindEvents();
   initRocks();
-  initVideo();
 
-  // Auto-dismiss intro overlay so character & background are 100% visible on load
-  state.introDismissed = true;
-  if (elements.introOverlay) {
-    elements.introOverlay.classList.add("is-hidden");
-    elements.introOverlay.style.display = "none";
+  const tutorial = elements.introOverlay;
+  if (!tutorialSeen) {
+    tutorial.showModal();
+    tutorial.addEventListener("cancel", event => event.preventDefault());
+    document.getElementById("startGame").addEventListener("click", () => {
+      tutorial.close();
+      tutorialSeen = true;
+      saveProgress(true);
+      elements.arena.focus({ preventScroll: true });
+    }, { once: true });
   }
 
   // Fallback handlers for images to guarantee visibility
@@ -2222,6 +1961,7 @@ function bootstrap() {
   }
 
   requestAnimationFrame(animate);
+  cloudGame?.gameReady();
 }
 
 bootstrap();
